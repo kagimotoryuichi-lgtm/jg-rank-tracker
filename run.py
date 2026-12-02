@@ -498,6 +498,11 @@ def rows_recorded(date, path=None):
         return sum(1 for r in csv.DictReader(f) if r.get("date") == date and r.get("status") == "ok")
 
 
+def in_window(now, start, end):
+    """now（ベトナム時間）が start 時以上 end 時未満なら True。"""
+    return start <= now.hour < end
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
@@ -514,7 +519,13 @@ def main():
                     help="登録済みで未回収の今日の Google・Bing の結果を回収して記録する（新たな課金なし）")
     ap.add_argument("--skip-if-done", type=int, metavar="N",
                     help="今日（ベトナム時間）の取得済みの行が N 件以上あれば何もしない（予備の定時実行用）")
+    ap.add_argument("--only-between", type=int, nargs=2, metavar=("START", "END"),
+                    help="ベトナム時間で START 時以上 END 時未満に起動したときだけ動く（予備の定時実行用）")
     args = ap.parse_args()
+    if args.only_between and not in_window(dt.datetime.now(ICT), *args.only_between):
+        # 2026-12-02: GitHub の定時実行が 17 時間遅れて日付が変わってから起動し、翌日分を丸ごと計測した（費用が 1 日分余分）
+        print(f"ベトナム時間 {dt.datetime.now(ICT):%H:%M} は {args.only_between[0]}〜{args.only_between[1]} 時の外なので何もしない")
+        return
     if args.skip_if_done:
         today = dt.datetime.now(ICT).strftime("%Y-%m-%d")
         n = rows_recorded(today)

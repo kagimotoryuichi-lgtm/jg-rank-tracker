@@ -428,5 +428,15 @@ class PoisonDiagnoseTest(unittest.TestCase):
         self.assertEqual(len(jobs), 24)  # 指名語 12 組 × Chrome（PC）・Safari（iPhone）
 
 
+class OnlyBetweenTest(unittest.TestCase):
+    def test_window(self):
+        import datetime as dt
+        at = lambda h, m=0: dt.datetime(2026, 12, 2, h, m, tzinfo=run.ICT)
+        self.assertTrue(run.in_window(at(9, 47), 8, 13))
+        self.assertTrue(run.in_window(at(8, 0), 8, 13))
+        self.assertFalse(run.in_window(at(13, 0), 8, 13))
+        self.assertFalse(run.in_window(at(2, 56), 8, 13))  # 2026-12-02 の遅れた起動
+
+
 if __name__ == "__main__":
     unittest.main()

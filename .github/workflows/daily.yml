@@ -52,7 +52,9 @@ jobs:
           PYTHONUNBUFFERED: "1"     # ログを途中経過から表示する
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
-            python run.py --skip-if-done 100   # 予備: Apps Script からの朝の実行で済んでいれば何もしない
+            # 予備: Apps Script からの朝の実行で済んでいれば何もしない。
+            # 2026-12-02 から、ベトナム時間 8〜13 時に起動したときだけ動く（GitHub の起動が 17 時間遅れて翌日分を計測したため）
+            python run.py --only-between 8 13 --skip-if-done 100
           elif [ "${{ github.event.inputs.mode }}" = "sheet-test" ]; then
             python run.py --sheet-test
           elif [ "${{ github.event.inputs.mode }}" = "bing-diagnose" ]; then
