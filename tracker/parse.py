@@ -68,23 +68,30 @@ def serp_features(items, site_domain, engine):
     }
 
 
-def serp_matches(task, terms, top=5):
+def serp_matches(task, terms, top=5, topic_terms=None, topic_top=10):
     """結果ページが検索語に合っているか。通常の検索結果の上位 top 件のタイトル・説明・URL に terms のどれかがあれば True。
     2026-11-13: DataForSEO の Bing が、依頼と別の検索語の結果ページを返すことがある（例: 「ハノイ 病院」で zhihu.com、
     「Japan Green Vietnam Clinic」で r-project.org）。check_url は依頼どおりで、同じ URL を実際の Bing で開くと正しい結果になる。
     当院の検索語はどれも「ハノイ／Hanoi／ジャパングリーン／Japan Green」を含むので、関係するページなら上位に必ず出てくる。
-    通常の検索結果が 1 件も無いときは判定しない（True）。"""
+    通常の検索結果が 1 件も無いときは判定しない（True）。
+    2026-12-04: topic_terms があれば、上位 topic_top 件にそのどれか（医療の語・院名）も無いと不一致にする。
+    「ハノイ」だけの旅行の結果（ja.wikipedia・kkday・vietvoice など）が、地名の判定をすり抜けていたため。"""
     res = (task.get("result") or [None])[0] or {}
-    organic = [i for i in (res.get("items") or []) if i.get("type") == "organic"][:top]
-    if not organic:
+    items = [i for i in (res.get("items") or []) if i.get("type") == "organic"]
+    if not items:
         return True
+
+    def texts(n):
+        return [unquote(" ".join(str(i.get(k) or "") for k in ("title", "description", "url", "domain", "breadcrumb"))).lower()
+                for i in items[:n]]
+
     terms = [t.lower() for t in terms]
-    for i in organic:
-        text = " ".join(str(i.get(k) or "") for k in ("title", "description", "url", "domain", "breadcrumb"))
-        text = unquote(text).lower()
-        if any(t in text for t in terms):
-            return True
-    return False
+    if not any(t in x for x in texts(top) for t in terms):
+        return False
+    if topic_terms:
+        topic = [t.lower() for t in topic_terms]
+        return any(t in x for x in texts(topic_top) for t in topic)
+    return True
 
 
 def parse_dataforseo(task, site_domain, brand_names, competitors=None, engine="google"):

@@ -134,7 +134,33 @@ def mismatched(t, cfg, engine):
     """2026-11-13: 取得できた（20000）のに、結果ページが検索語に合っていない（serp_check の対象エンジンだけ見る）。"""
     sc = cfg.get("serp_check") or {}
     return (t.get("status_code") == 20000 and engine in sc.get("engines", [])
-            and not serp_matches(t, sc.get("terms", []), sc.get("top", 5)))
+            and not serp_matches(t, sc.get("terms", []), sc.get("top", 5), sc.get("topic_terms"), sc.get("topic_top", 10)))
+
+
+def mark_duplicate_serps(rows, cfg):
+    """2026-12-04: serp_check の対象エンジンで、同じ日・同じブラウザ・同じ地点の別の検索語が、件数も上位 5 件も同じ結果に
+    なっていて、当院が 30 位以内に無ければ、どちらも別の語の結果とみなす（例: 12/4 の「ハノイ 日本人医師」と「ハノイ クリニック」が
+    同じハノイ旅行の結果・件数 113,000）。送り直しはしない（全部の結果がそろってから分かるため）。直した件数を返す。"""
+    engines = (cfg.get("serp_check") or {}).get("engines", [])
+    groups = {}
+    for r in rows:
+        if r["engine"] in engines and r["status"] == "ok" and r["top10"] and not r["rank"]:
+            k = (r["engine"], r["browser_profile"], r["locale"], str(r["results_count"]), " ".join(r["top10"].split()[:5]))
+            groups.setdefault(k, []).append(r)
+    n = 0
+    for rs in groups.values():
+        if len({r["keyword"] for r in rs}) < 2:
+            continue
+        for r in rs:
+            keep = {k: r[k] for k in ("top10", "results_count", "check_url") if k in r}
+            for k in r:
+                if k not in ("date", "engine", "browser_profile", "device", "os", "locale", "locale_label", "keyword", "group"):
+                    r[k] = ""
+            r.update(keep)
+            r["has_local_pack"] = "FALSE"
+            r["status"] = MISMATCH
+            n += 1
+    return n
 
 
 def needs_retry(t, cfg, engine):
@@ -314,6 +340,9 @@ def run(cfg, args, log=print):
                     continue
                 st, parsed = dfs_row_parts(t, cfg, eng)
                 rows.append(row_of(date, by_tag[tag], parsed, st))
+            n_dup = mark_duplicate_serps(rows, cfg)
+            if n_dup:
+                log(f"  別の検索語と件数・上位 5 件が同じ結果（当院なし）: {n_dup} 件を結果の不一致として記録")
             n_mis = sum(1 for r in rows if r["status"] == MISMATCH)
             if n_mis:
                 log(f"  送り直しても結果が不一致のまま: {n_mis} 件（圏外に数えず error serp-mismatch で記録）")

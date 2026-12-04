@@ -438,5 +438,39 @@ class OnlyBetweenTest(unittest.TestCase):
         self.assertFalse(run.in_window(at(2, 56), 8, 13))  # 2026-12-02 の遅れた起動
 
 
+class StricterSerpCheckTest(unittest.TestCase):
+    """2026-12-04: 「ハノイ」だけの旅行の結果・法令サイトの結果が地名の判定をすり抜けていた件。"""
+
+    def setUp(self):
+        self.cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+
+    def test_topic_terms(self):
+        travel = _organic(("https://ja.wikipedia.org/wiki/%E3%83%8F%E3%83%8E%E3%82%A4", "ハノイ - Wikipedia"),
+                          ("https://www.kkday.com/ja/", "ハノイ観光ツアー | KKday"),
+                          ("https://vietvoice.jp/", "ハノイのおすすめ観光スポット"))
+        self.assertTrue(run.mismatched(travel, self.cfg, "bing"))
+        clinic = _organic(("https://sakurahanoi.com/", "さくらクリニック ハノイ"))
+        self.assertFalse(run.mismatched(clinic, self.cfg, "bing"))
+        brand = _organic(("https://www.instagram.com/japangreen/", "Japan Green Vietnam (@japangreen) Hanoi"))
+        self.assertFalse(run.mismatched(brand, self.cfg, "bing"))
+        vi = _organic(("https://example.vn/", "Phòng khám Nhật Bản tại Hà Nội"))
+        self.assertFalse(run.mismatched(vi, self.cfg, "bing"))
+        self.assertFalse(run.mismatched(travel, self.cfg, "google"))  # Google は見ない
+
+    def test_duplicate_serps(self):
+        def row(kw, rank="", rc="113000", top="ja.wikipedia.org vietvoice.jp www.kkday.com en.wikipedia.org www.travelwith.jp x.com",
+                engine="bing", status="ok"):
+            return {"date": "2026-12-04", "engine": engine, "browser_profile": "edge-pc", "device": "desktop", "os": "windows",
+                    "locale": "JP-ja", "locale_label": "", "keyword": kw, "group": "general", "rank": rank, "url": "",
+                    "local_rank": "", "has_local_pack": "FALSE", "top10": top, "results_count": rc, "status": status,
+                    "check_url": "u", "rank_dym": "3"}
+        rows = [row("ハノイ 日本人医師"), row("ハノイ クリニック"), row("ハノイ 病院", rc="6880", top="poste-vn.com dym.asia"),
+                row("ハノイ 内視鏡", rank="5"), row("a", engine="google"), row("b", engine="google")]
+        self.assertEqual(run.mark_duplicate_serps(rows, self.cfg), 2)
+        self.assertEqual([r["status"] == run.MISMATCH for r in rows], [True, True, False, False, False, False])
+        self.assertEqual(rows[0]["rank_dym"], "")  # 競合の順位も消す
+        self.assertEqual(rows[0]["top10"].split()[0], "ja.wikipedia.org")  # 確かめ用に上位は残す
+
+
 if __name__ == "__main__":
     unittest.main()

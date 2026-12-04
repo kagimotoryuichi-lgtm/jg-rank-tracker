@@ -62,6 +62,9 @@
     "_note": "2026-11-13: DataForSEO の Bing が別の検索語の結果ページを返すことがある（11/5〜11/13 で取得の約 4 割、日本×日本語では 63%）。上位 top 件に terms のどれも無ければ「結果の不一致」として、40102 と同じく最大 retry_no_results 回まで送り直す。それでも不一致なら status を error serp-mismatch にして圏外に数えない",
     "engines": ["bing"],
     "top": 5,
+    "_note_topic": "2026-12-04: 地名だけでなく、上位 topic_top 件に医療の語か院名（topic_terms）が無ければ不一致にする（「ハノイ」だけの旅行の結果がすり抜けていたため・鍵本さんの決定「判定を厳しくする」）。あわせて、同じ日・ブラウザ・地点で別の検索語と件数・上位 5 件が同じで当院が 30 位以内に無い結果も不一致として記録する（run.py mark_duplicate_serps）",
+    "topic_top": 10,
+    "topic_terms": ["クリニック", "病院", "医院", "医師", "医療", "診療", "診察", "健康診断", "健診", "人間ドック", "検診", "歯科", "歯医者", "デンタル", "内科", "外科", "皮膚科", "婦人科", "小児科", "産婦人科", "耳鼻", "眼科", "内視鏡", "胃カメラ", "ワクチン", "予防接種", "clinic", "hospital", "medical", "doctor", "dentist", "dental", "health", "vaccin", "physician", "pediatric", "gynecolog", "dermatolog", "endoscop", "phòng khám", "bệnh viện", "bác sĩ", "y tế", "nha khoa", "khám", "tiêm chủng", "vắc", "ジャパングリーン", "ジャパン グリーン", "japan green", "japangreen", "japan-green"],
     "terms": ["ハノイ", "hanoi", "hà nội", "ha noi", "ベトナム", "vietnam", "việt nam", "viet nam", ".vn", "ジャパングリーン", "ジャパン グリーン", "ジャパン・グリーン", "japan green", "japangreen", "japan-green"]
   },
   "yahoo_jp": {"actor": "rainminer~yahoo-co-jp-search-scraper", "max_items": 30},
