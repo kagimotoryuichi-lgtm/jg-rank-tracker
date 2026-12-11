@@ -36,5 +36,20 @@ class PickTest(unittest.TestCase):
         self.assertEqual([j["kw"] for j, _ in picked], ["a1", "a3"])
 
 
+
+class UntilTest(unittest.TestCase):
+    """2026-12-11: until（最後に計測する日）を過ぎたプロファイルは測らない（Bing をやめたため）。"""
+
+    def test_profile_dropped_after_until(self):
+        import json
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        until = cfg["profiles"]["edge-pc"]["until"]
+        on = run.build_jobs(cfg, day=until)
+        after = run.build_jobs(cfg, day="2099-01-01")
+        self.assertIn("bing", {j["engine"] for j in on})
+        self.assertNotIn("bing", {j["engine"] for j in after})
+        self.assertEqual(len(on) - len(after), sum(1 for j in on if j["engine"] == "bing"))
+
+
 if __name__ == "__main__":
     unittest.main()

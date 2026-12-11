@@ -48,8 +48,10 @@ def redact(text):
     return s
 
 
-def build_jobs(cfg, limit=None, yahoo=True):
-    """計測する組み合わせ（ブラウザ想定プロファイル × 地点・言語 × 検索語）の一覧。"""
+def build_jobs(cfg, limit=None, yahoo=True, day=None):
+    """計測する組み合わせ（ブラウザ想定プロファイル × 地点・言語 × 検索語）の一覧。
+    2026-12-11: プロファイルの until（最後に計測する日）を過ぎた日は、そのプロファイルを測らない（Bing をやめたため）。"""
+    day = day or dt.datetime.now(ICT).strftime("%Y-%m-%d")
     jobs = []
     for loc in cfg["locales"]:
         kws = cfg["keywords"][loc["keyword_set"]]
@@ -58,6 +60,8 @@ def build_jobs(cfg, limit=None, yahoo=True):
         for pid in loc["profiles"]:
             prof = cfg["profiles"][pid]
             if prof["engine"] == "yahoo_jp" and not yahoo:
+                continue
+            if prof.get("until") and day > prof["until"]:
                 continue
             for k in kws:
                 jobs.append({"engine": prof["engine"], "profile": pid, "device": prof["device"], "os": prof["os"],

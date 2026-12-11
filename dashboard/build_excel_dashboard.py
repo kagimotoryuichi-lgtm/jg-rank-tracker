@@ -93,8 +93,8 @@ def band_of(n):
 
 
 def active_profiles(day):
-    """その日に計測していたブラウザ（config の since より前の日は数えない）"""
-    return [p for p, v in CFG["profiles"].items() if v.get("since", "") <= day]
+    """その日に計測していたブラウザ（config の since より前の日と、until より後の日は数えない）"""
+    return [p for p, v in CFG["profiles"].items() if v.get("since", "") <= day and (not v.get("until") or day <= v["until"])]
 
 
 def combos_all(profiles=None):
@@ -484,7 +484,8 @@ def build_dashboard(wb, rows, days, day, best, prev_day, prev):
     card(ws, 4, 3, "30 位以内に入った組", cur["top30"], f"/ {tot} 組", d("top30"))
     card(ws, 4, 5, "10 位以内（1 ページ目）", cur["top10"], "組", d("top10"))
     card(ws, 4, 7, "1 位", cur["first"], "組", d("first"))
-    card(ws, 4, 9, "地図の枠に当院", cur["local"], "組", d("local"), sub="Google・Bing")
+    card(ws, 4, 9, "地図の枠に当院", cur["local"], "組", d("local"),
+         sub="Google・Bing" if "edge-pc" in CFG["profiles"] else "Google")
     rate = round(100 * cur["got"] / tot) if tot else 0
     card(ws, 4, 11, "取得できた割合", rate, "%", None, sub=f"{cur['got']} / {tot} 組（失敗 {tot - cur['got']}）")
 
