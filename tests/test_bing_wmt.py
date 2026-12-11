@@ -8,7 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "dashboard"))
 import run  # noqa: E402
-import build_excel_dashboard as dash  # noqa: E402
+try:  # GitHub Actions には openpyxl が無い（ダッシュボードは手元で作る）。無ければダッシュボード側の確かめは飛ばす
+    import build_excel_dashboard as dash  # noqa: E402
+except ImportError:
+    dash = None
 
 ITEMS = [  # 文書の見本と同じ形（{"d": [...]} の中身）
     {"__type": "QueryStats:#Microsoft.Bing.Webmaster.Api", "AvgClickPosition": 2, "AvgImpressionPosition": 2,
@@ -26,6 +29,7 @@ class WmtTest(unittest.TestCase):
         self.assertEqual(run.wmt_date("/Date(1316156400000)/"), "2011-09-16")
         self.assertEqual(run.wmt_date(None), "")
 
+    @unittest.skipIf(dash is None, "openpyxl が無い環境（GitHub Actions）")
     def test_merge_and_average(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "bing_wmt.csv"
