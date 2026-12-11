@@ -52,6 +52,13 @@ class DataForSEO:
                     failed.append((tag, f"{t.get('status_code')} {t.get('status_message')}"))
         return posted
 
+    def live(self, engine, task):
+        """即時取得（live/advanced）。1 回 1 件。戻り値は task_get/advanced と同じ形のタスク（status_code・cost・result）。"""
+        j = _req(f"{DFS}/{engine}/organic/live/advanced", "POST", [task], self.h)
+        if j.get("status_code") != 20000:
+            raise RuntimeError(f"live {engine}: {j.get('status_code')} {j.get('status_message')}")
+        return (j.get("tasks") or [{}])[0]
+
     def tasks_ready(self, engine):
         """結果ができていて、まだ取りに来ていないタスク（直近 3 日・最大 1000 件）。[{id, tag, date_posted, …}]"""
         j = _req(f"{DFS}/{engine}/organic/tasks_ready", "GET", None, self.h)

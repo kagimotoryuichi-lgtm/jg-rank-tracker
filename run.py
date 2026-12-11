@@ -451,6 +451,89 @@ def diagnose_bing(cfg, log=print):
         log(f"{vname} | {kw} | {loc} | {t.get('status_code')} {t.get('status_message')} | {len(items)} | {len(org)} | {c}")
 
 
+def failed_bing_jobs(rows, jobs, per_locale=2):
+    """最新の日の Bing で、取得できなかった組（その日に ok の行が 1 つも無い組）を地点ごとに per_locale 件選ぶ。
+    結果なし（40102）と不一致の両方が入るよう、地点の中では状態の種類を交互に取る。戻り値 (日付, [(job, 朝の状態)])"""
+    bing = [r for r in rows if r.get("engine") == "bing"]
+    if not bing:
+        return None, []
+    day = max(r["date"] for r in bing)
+    last, ok = {}, set()
+    for r in bing:
+        if r["date"] != day:
+            continue
+        k = (r["browser_profile"], r["locale"], r["keyword"])
+        last[k] = r["status"]
+        if r["status"] == "ok":
+            ok.add(k)
+    by_key = {(j["profile"], j["locale"]["id"], j["kw"]): j for j in jobs if j["engine"] == "bing"}
+    picked = []
+    for loc_id in dict.fromkeys(j["locale"]["id"] for j in by_key.values()):
+        cands = [(by_key[k], st) for k, st in last.items() if k[1] == loc_id and k not in ok and k in by_key]
+        kinds = {}
+        for c in cands:
+            kinds.setdefault(c[1].split("（")[0], []).append(c)
+        queues, take = list(kinds.values()), []
+        while len(take) < per_locale and any(queues):
+            for q in queues:
+                if q and len(take) < per_locale:
+                    take.append(q.pop(0))
+        picked += take
+    return day, picked
+
+
+def diagnose_bing_live(cfg, per_locale=2, budget=0.05, log=print, path=None):
+    """2026-12-11: Bing の取得方式の試し（鍵本さんの承認「試しを行う」・約 $0.03）。最新の日の朝に Bing で取れなかった組を
+    地点ごとに per_locale 件、即時取得（live/advanced）と順番待ち（task_post）の両方で取り直して比べる。記録はしない。
+    費用が budget（ドル）に達したら、それ以上は送らない。"""
+    from tracker.clients import DataForSEO
+    with open(path or ROOT / "data" / "ranks.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    day, picked = failed_bing_jobs(rows, build_jobs(cfg, yahoo=False), per_locale)
+    log(f"対象: {day} の朝に取れなかった Bing の組から {len(picked)} 件（地点ごとに最大 {per_locale} 件）")
+    if not picked:
+        return
+    d = DataForSEO(env("DFS_LOGIN"), env("DFS_PASSWORD"))
+    cost, live = 0.0, {}
+    for j, _ in picked:
+        if cost >= budget:
+            log(f"  費用が ${cost:.4f} に達したので即時取得を止める")
+            break
+        try:
+            t = d.live("bing", dfs_task(j, cfg))
+        except Exception as e:
+            t = {"status_code": "exception", "status_message": redact(e)}
+        cost += float(t.get("cost") or 0)
+        live[tag_of(j)] = t
+    std = {}
+    if cost < budget:
+        posted = d.post_tasks("bing", [dfs_task(j, cfg) for j, _ in picked if tag_of(j) in live])
+        cost += sum(float(c or 0) for _, _, c in posted)
+        got = d.wait_all({tid: "bing" for _, tid, _ in posted}, cfg["poll"]["interval_sec"], cfg["poll"]["timeout_min"], log)
+        std = {tag: got.get(tid, {}) for tag, tid, _ in posted}
+
+    def show(t):
+        if not t:
+            return "（送らず）"
+        st, parsed = dfs_row_parts(t, cfg, "bing")
+        head = "ok" if st == "ok" else ("不一致" if st == MISMATCH else st[:40])
+        top = " ".join(list(parsed.get("top10") or [])[:3])
+        return f"{head} | 順位 {parsed.get('rank') or '圏外' if st == 'ok' else '-'} | 結果の語 {result_keyword(t)} | 上位 {top}"
+
+    n_live = n_std = 0
+    for j, morning in picked:
+        tag = tag_of(j)
+        if tag not in live:
+            continue
+        a, b = live[tag], std.get(tag)
+        n_live += dfs_row_parts(a, cfg, "bing")[0] == "ok"
+        n_std += bool(b) and dfs_row_parts(b, cfg, "bing")[0] == "ok"
+        log(f"■ {j['locale']['id']} 「{j['kw']}」 朝: {morning[:30]}")
+        log(f"   即時取得 : {show(a)}")
+        log(f"   順番待ち : {show(b)}")
+    log(f"まとめ: 即時取得 ok {n_live}/{len(live)}・順番待ち ok {n_std}/{len(std)}・費用 合計 ${cost:.4f}")
+
+
 GROUP_DOMAINS = ("japangreen.vn", "japan-green.com.sg", "japangreen.co.uk", "greenclinic.com.cn")
 
 
@@ -540,6 +623,8 @@ def main():
     ap.add_argument("--sheet-test", action="store_true")
     ap.add_argument("--diagnose-bing", action="store_true")
     ap.add_argument("--only-yahoo", action="store_true")
+    ap.add_argument("--diagnose-bing-live", action="store_true",
+                    help="朝に取れなかった Bing の組を、即時取得と順番待ちの両方で取り直して比べる（記録はしない・約 $0.03）")
     ap.add_argument("--diagnose-poison", action="store_true",
                     help="Google の指名語を resolve_poisoned_results 付きで取り、朝の本番と比べて表で出す（記録はしない・約 $0.06）")
     ap.add_argument("--to-test", action="store_true",
@@ -566,6 +651,9 @@ def main():
         sys.exit(1 if not rows or len(errors) == len(rows) else 0)
     if args.diagnose_bing:
         diagnose_bing(json.loads((ROOT / "config.json").read_text(encoding="utf-8")))
+        return
+    if args.diagnose_bing_live:
+        diagnose_bing_live(json.loads((ROOT / "config.json").read_text(encoding="utf-8")), per_locale=args.limit or 2)
         return
     if args.diagnose_poison:
         diagnose_poison(json.loads((ROOT / "config.json").read_text(encoding="utf-8")))
