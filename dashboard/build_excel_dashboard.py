@@ -89,11 +89,46 @@ def rank_of(r):
 
 
 WMT_DAYS = 28   # Bing Webmaster Tools の平均を取る日数（データは週ごとの更新で数日遅れるため長めに取る）
-BING_WMT = None  # main() が data/bing_wmt.csv から入れる {正規化した検索語: (平均掲載順位, 表示回数)}。ファイルが無ければ None
+BING_WMT = None  # main() が data/bing_wmt.csv から入れる行の list（date, query, imp, clicks, pos）。ファイルが無ければ None
 
 
 def norm_q(q):
     return " ".join(str(q or "").replace("　", " ").split()).lower()
+
+
+def load_wmt_rows(path):
+    """data/bing_wmt.csv → [{date, query, imp, clicks, pos}]。ファイルが無ければ None"""
+    path = Path(path)
+    if not path.exists():
+        return None
+    out = []
+    with path.open(encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            try:
+                imp, clk, pos = float(r["impressions"] or 0), float(r["clicks"] or 0), float(r["avg_impression_position"] or 0)
+            except ValueError:
+                continue
+            if imp > 0 and pos > 0:
+                out.append({"date": r["date"], "query": r["query"], "imp": imp, "clicks": clk, "pos": pos})
+    return out
+
+
+def wmt_window(rows, start, end):
+    """期間内の検索語ごとの {正規化した語: [表示回数, クリック, 順位×表示回数, 表示用の語]}"""
+    acc = {}
+    for r in rows or []:
+        if start <= r["date"] <= end:
+            a = acc.setdefault(norm_q(r["query"]), [0.0, 0.0, 0.0, r["query"]])
+            a[0] += r["imp"]
+            a[1] += r["clicks"]
+            a[2] += r["pos"] * r["imp"]
+    return acc
+
+
+def wmt_totals(acc):
+    imp = sum(a[0] for a in acc.values())
+    return {"imp": int(imp), "clicks": int(sum(a[1] for a in acc.values())),
+            "pos": (sum(a[2] for a in acc.values()) / imp) if imp else None, "queries": len(acc)}
 
 
 def load_wmt(path, day, days=WMT_DAYS):
@@ -172,14 +207,14 @@ def rank_text(n):
     return OUT if n is None else f"{n} 位"
 
 
-def card(ws, row, c1, label, value, unit, delta, sub=""):
+def card(ws, row, c1, label, value, unit, delta, sub="", top_color=None):
     """数字のカード（4 行 × 2 列）。delta は前日比（None なら sub を表示）"""
     c2 = c1 + 1
     for r in range(row, row + 4):
         for c in (c1, c2):
             ws.cell(r, c).fill = fill(CARD_BG)
     for c in (c1, c2):
-        ws.cell(row, c).fill = fill(GREEN)  # 上の色帯
+        ws.cell(row, c).fill = fill(top_color or GREEN)  # 上の色帯
     ws.merge_cells(start_row=row + 1, start_column=c1, end_row=row + 1, end_column=c2)
     x = ws.cell(row + 1, c1, label)
     x.font, x.alignment = F(size=9, color="555B66", bold=True), CENTER
@@ -271,11 +306,6 @@ def heat(ws, top, title, keywords, cols, best, prev, field="rank"):
         for i, p in enumerate(profs):
             ws.cell(top + 2, c + i, PROFILE_LABEL[p])
         c += len(profs)
-    wmt = BING_WMT if field == "rank" else None
-    if wmt is not None:  # 2026-12-11: Bing は公式の平均掲載順位の列を足す
-        ws.cell(top + 1, c, "Bing 公式")
-        ws.cell(top + 2, c, f"平均（{WMT_DAYS} 日）")
-        c += 1
     last = c - 1
     style_header(ws, top + 1, 1, last)
     style_header(ws, top + 2, 1, last)
@@ -297,20 +327,7 @@ def heat(ws, top, title, keywords, cols, best, prev, field="rank"):
                 else:
                     paint_rank(x, best.get(key), prev.get(key))
                 c += 1
-        if wmt is not None:
-            x = ws.cell(r, c)
-            x.alignment, x.border = CENTER, BOX
-            v = wmt.get(norm_q(k["kw"]))
-            if v:
-                bg, fg = BANDS[min(band_of(max(1, round(v[0]))), 2)][1:] if v[0] <= 30.5 else (OUT_BG, OUT_FG)
-                x.value, x.fill, x.font = round(v[0], 1), fill(bg), F(size=9, bold=True, color=fg)
-            else:
-                x.value, x.font = "表示なし", F(size=8, color="A0A4AB")
         ws.row_dimensions[r].height = 17
-        r += 1
-    if wmt is not None:
-        ws.cell(r, 1, f"※ Bing 公式＝Bing Webmaster Tools の平均掲載順位（直近 {WMT_DAYS} 日・表示回数で重み付け・地点は分かれない）。"
-                      "表示なし＝期間中に当院が Bing に表示されなかった語").font = F(size=8, color="8A8F98")
         r += 1
     return r + 1
 
@@ -485,6 +502,141 @@ def build_extra(wb, rows, days, day, best):
         _cell(ws, r, 4, sum(1 for x in oks if own(x)), bold=True, color=GREEN)
         r += 1
 
+BING_COLOR = "0F9D8A"
+
+
+def _wmt_periods(day):
+    d0 = dt.date.fromisoformat(day)
+    cur = ((d0 - dt.timedelta(days=WMT_DAYS - 1)).isoformat(), day)
+    prv = ((d0 - dt.timedelta(days=2 * WMT_DAYS - 1)).isoformat(), (d0 - dt.timedelta(days=WMT_DAYS)).isoformat())
+    return cur, prv
+
+
+def _pos_txt(v):
+    return "—" if v is None else f"{v:.1f}"
+
+
+def bing_cards(ws, row, day):
+    """1 ページ目の Bing 公式の要点（直近 28 日・前の 28 日と比べる）。データが無ければ一言だけ"""
+    ws.cell(row, 1, f"Bing 公式（Bing Webmaster Tools・直近 {WMT_DAYS} 日）").font = F(bold=True, size=11, color=NAVY)
+    if BING_WMT is None:
+        ws.cell(row + 1, 1, "Bing Webmaster Tools のデータはまだ取り込まれていない").font = F(size=9, color="8A8F98")
+        return
+    (cs, ce), (ps, pe) = _wmt_periods(day)
+    cur, prv = wmt_totals(wmt_window(BING_WMT, cs, ce)), wmt_totals(wmt_window(BING_WMT, ps, pe))
+    last = max((r["date"] for r in BING_WMT), default="")
+    ws.cell(row, 6, f"データは週ごと・約 1 週遅れ（最新 {last}）。詳しくは最後のページ").font = F(size=8, color="8A8F98")
+
+    def dl(k):
+        return cur[k] - prv[k] if prv["imp"] else None
+    ws.row_dimensions[row + 1].height = 5
+    ws.row_dimensions[row + 3].height = 42
+    card(ws, row + 1, 1, "表示回数", cur["imp"], "回", None, sub=f"前の {WMT_DAYS} 日 {prv['imp']} 回", top_color=BING_COLOR)
+    card(ws, row + 1, 3, "クリック", cur["clicks"], "回", None, sub=f"前の {WMT_DAYS} 日 {prv['clicks']} 回", top_color=BING_COLOR)
+    card(ws, row + 1, 5, "平均掲載順位", _pos_txt(cur["pos"]), "位", None,
+         sub=f"前の {WMT_DAYS} 日 {_pos_txt(prv['pos'])} 位", top_color=BING_COLOR)
+    card(ws, row + 1, 7, "表示された検索語", cur["queries"], "語", None, sub=f"前の {WMT_DAYS} 日 {prv['queries']} 語",
+         top_color=BING_COLOR)
+
+
+def bing_section(ws, g, top, day):
+    """最後のページ: Bing 公式（Bing Webmaster Tools）の詳細。戻り値は次に使える行"""
+    (cs, ce), _ = _wmt_periods(day)
+    acc = wmt_window(BING_WMT, cs, ce)
+    last = max((r["date"] for r in BING_WMT), default="")
+    ws.cell(top, 1, "Bing 公式 — Bing Webmaster Tools の実績").font = F(bold=True, size=14, color=NAVY)
+    ws.cell(top + 1, 1, f"当院が Bing の検索結果に表示された実績（Bing 自身の集計）。直近 {WMT_DAYS} 日＝{cs}〜{ce}。"
+                        f"データは週ごと・約 1 週遅れ（最新 {last}）。地点（日本・ハノイ）は分かれない").font = F(size=8, color="8A8F98")
+
+    # 週ごとの推移（グラフ用シートに元データ）
+    dates = sorted({r["date"] for r in BING_WMT})[-26:]
+    g.append([])
+    g.append(["Bing 週", "表示回数", "平均掲載順位"])
+    head = g.max_row
+    for d in dates:
+        t = wmt_totals(wmt_window(BING_WMT, d, d))
+        g.append([f"{int(d[5:7])}/{int(d[8:])}", t["imp"], round(t["pos"], 1) if t["pos"] else None])
+    lastrow = g.max_row
+    r = top + 3
+    ws.cell(r, 1, "表示回数（週ごと・直近 26 週）").font = F(bold=True, size=10, color=NAVY)
+    ws.cell(r, 8, "平均掲載順位（週ごと・上ほど上位）").font = F(bold=True, size=10, color=NAVY)
+    if len(dates) >= 2:
+        bc = BarChart()
+        bc.height, bc.width = 7, 15.8
+        bc.add_data(Reference(g, min_col=2, min_row=head, max_row=lastrow), titles_from_data=True)
+        bc.set_categories(Reference(g, min_col=1, min_row=head + 1, max_row=lastrow))
+        bc.series[0].graphicalProperties.solidFill = BING_COLOR
+        bc.legend = None
+        bc.x_axis.delete = bc.y_axis.delete = False
+        bc.y_axis.majorGridlines = None
+        bc.gapWidth = 50
+        ws.add_chart(bc, f"A{r + 1}")
+        pc = LineChart()
+        pc.height, pc.width = 7, 11.2
+        pc.add_data(Reference(g, min_col=3, min_row=head, max_row=lastrow), titles_from_data=True)
+        pc.set_categories(Reference(g, min_col=1, min_row=head + 1, max_row=lastrow))
+        s_ = pc.series[0]
+        s_.graphicalProperties.line.solidFill = BING_COLOR
+        s_.graphicalProperties.line.width = 28000
+        s_.marker.symbol, s_.marker.size = "circle", 6
+        s_.marker.graphicalProperties.solidFill = s_.marker.graphicalProperties.line.solidFill = BING_COLOR
+        s_.smooth = False
+        pc.legend = None
+        pc.x_axis.delete = pc.y_axis.delete = False
+        pc.y_axis.scaling.orientation = "maxMin"
+        pc.y_axis.scaling.min = 1
+        pc.x_axis.tickLblPos = "high"  # 上下を逆にしても日付は下に
+        pc.display_blanks = "gap"
+        ws.add_chart(pc, f"H{r + 1}")
+    r += 19
+
+    # 左: 計測している検索語の Bing 公式／右: 表示回数の多い検索語
+    ws.cell(r, 1, f"計測している検索語の Bing 公式（直近 {WMT_DAYS} 日）").font = F(bold=True, size=10, color=NAVY)
+    ws.cell(r, 7, f"表示回数の多い検索語（直近 {WMT_DAYS} 日・上位 25）").font = F(bold=True, size=10, color=NAVY)
+    r += 1
+    for c, h in ((1, "検索語"), (2, "種類"), (3, "表示"), (4, "クリック"), (5, "平均順位"),
+                 (7, "検索語"), (10, "表示"), (11, "クリック"), (12, "平均順位")):
+        ws.cell(r, c, h)
+    ws.merge_cells(start_row=r, start_column=7, end_row=r, end_column=9)
+    style_header(ws, r, 1, 5)
+    style_header(ws, r, 7, 12)
+    r += 1
+
+    def pos_cell(x, v):
+        x.alignment, x.border = CENTER, BOX
+        if v is None:
+            x.value, x.font = "表示なし", F(size=8, color="A0A4AB")
+            return
+        bg, fg = BANDS[band_of(max(1, round(v)))][1:] if v <= 30.5 else (OUT_BG, OUT_FG)
+        x.value, x.fill, x.font = round(v, 1), fill(bg), F(size=9, bold=True, color=fg)
+
+    kws = CFG["keywords"]["ja"] + CFG["keywords"]["en"]
+    top_q = sorted(acc.values(), key=lambda a: (-a[0], a[3]))[:25]
+    for i in range(max(len(kws), len(top_q))):
+        if i < len(kws):
+            k = kws[i]
+            a = acc.get(norm_q(k["kw"]))
+            _cell(ws, r + i, 1, k["kw"], align=LEFT)
+            _cell(ws, r + i, 2, "ブランド" if k["group"] == "brand" else "一般", size=8, color="555B66")
+            _cell(ws, r + i, 3, int(a[0]) if a else "")
+            _cell(ws, r + i, 4, int(a[1]) if a else "")
+            pos_cell(ws.cell(r + i, 5), a[2] / a[0] if a else None)
+        if i < len(top_q):
+            a = top_q[i]
+            ws.merge_cells(start_row=r + i, start_column=7, end_row=r + i, end_column=9)
+            _cell(ws, r + i, 7, a[3], align=LEFT)
+            for c in (8, 9):
+                ws.cell(r + i, c).border = BOX
+            _cell(ws, r + i, 10, int(a[0]))
+            _cell(ws, r + i, 11, int(a[1]))
+            pos_cell(ws.cell(r + i, 12), a[2] / a[0])
+        ws.row_dimensions[r + i].height = 16
+    r += max(len(kws), len(top_q))
+    ws.cell(r, 1, "※ 平均順位＝Bing での平均掲載順位（表示回数で重み付け）。表示なし＝期間中に当院が Bing に表示されなかったか、"
+                  "Bing の「上位の検索語」に入らなかった語").font = F(size=8, color="8A8F98")
+    return r + 2
+
+
 def build_dashboard(wb, rows, days, day, best, prev_day, prev):
     kw_ja, kw_en = CFG["keywords"]["ja"], CFG["keywords"]["en"]
     ws = wb.active
@@ -614,13 +766,15 @@ def build_dashboard(wb, rows, days, day, best, prev_day, prev):
     ch.y_axis.crosses = "max"  # 項目を上から並べても数値の軸は下に
     ch.legend = None  # 色の見方は表の上に出す
     ch.gapWidth = 40
-    ws.cell(16, 1, "順位の内訳（検索語の数）").font = F(bold=True, size=11, color=NAVY)
-    legend(ws, 16, 2, [(BANDS[0][0], BANDS[0][1], BANDS[0][2]), (BANDS[1][0], BANDS[1][1], BANDS[1][2]),
+    # 2026-12-11（鍵本さん「1 ページ目を要点だけに」）: 順位の内訳は 2 ページ目へ
+    P2 = 43
+    ws.cell(P2, 1, "順位の内訳（検索語の数）").font = F(bold=True, size=11, color=NAVY)
+    legend(ws, P2, 2, [(BANDS[0][0], BANDS[0][1], BANDS[0][2]), (BANDS[1][0], BANDS[1][1], BANDS[1][2]),
                        (BANDS[2][0], BANDS[2][1], BANDS[2][2]), (OUT, "D5D9E0", "555B66")])
-    ws.add_chart(ch, "A17")
+    ws.add_chart(ch, f"A{P2 + 1}")
 
     lc = LineChart()
-    lc.height, lc.width = 11.5, 11.2  # H〜L 列の幅
+    lc.height, lc.width = 8.6, 27.6  # A〜L 列の全幅（1 ページ目）
     lc.add_data(Reference(g, min_col=2, max_col=1 + len(CFG["profiles"]), min_row=trend_head, max_row=trend_last),
                 titles_from_data=True)
     lc.set_categories(Reference(g, min_col=1, min_row=trend_head + 1, max_row=trend_last))
@@ -636,20 +790,24 @@ def build_dashboard(wb, rows, days, day, best, prev_day, prev):
     lc.y_axis.delete = False
     lc.y_axis.scaling.min = 0
     lc.legend.position = "t"
+    lc.x_axis.tickLblSkip = 2
     lc.display_blanks = "gap"
-    ws.cell(16, 8, "30 位以内に入った組数の推移（ブラウザ別）").font = F(bold=True, size=11, color=NAVY)
-    ws.add_chart(lc, "H17")
+    ws.cell(16, 1, "30 位以内に入った組数の推移（ブラウザ別・直近 30 日）").font = F(bold=True, size=11, color=NAVY)
+    ws.add_chart(lc, "A17")
     note = "※ ベトナムは 11/6 からハノイ市で計測（11/5 は国単位）。11/5 の Yahoo! JAPAN は設定の不備で 2 語のみ"
-    ws.cell(44, 1, note).font = F(size=8, color="8A8F98")
+    ws.cell(34, 1, note).font = F(size=8, color="8A8F98")
     if blank:
         bd = OrderedDict()
         for dd, lab in blank:
             bd.setdefault(f"{int(dd[5:7])}/{int(dd[8:])}", []).append(lab)
         txt = "／".join(f"{k}＝{'・'.join(v)}" for k, v in bd.items())
-        ws.cell(45, 1, f"※ 計測できなかった日は空白（{txt}）。DataForSEO の残高切れなど").font = F(size=8, color="8A8F98")
+        ws.cell(35, 1, f"※ 計測できなかった日は空白（{txt}）。DataForSEO の残高切れなど").font = F(size=8, color="8A8F98")
 
-    # --- 色分け表 ---
-    nxt = 46
+    bing_cards(ws, 37, day)
+    ws.row_breaks.append(Break(id=P2 - 1))  # ここまでが 1 ページ目（要点）
+
+    # --- 色分け表（2 ページ目） ---
+    nxt = P2 + 30
     ws.cell(nxt, 1, f"色の見方（表の中の ▲▼ は{CMP}（{int(prev_day[5:7])}/{int(prev_day[8:])}）からの変化）" if prev_day else "色の見方（表の中の ▲▼ は前日からの変化）").font = F(bold=True, size=9, color="555B66")
     legend(ws, nxt, 3, [(BANDS[0][0], BANDS[0][1], BANDS[0][2]), (BANDS[1][0], BANDS[1][1], BANDS[1][2]),
                         (BANDS[2][0], BANDS[2][1], BANDS[2][2]), (OUT, OUT_BG, OUT_FG), (FAIL, FAIL_BG, FAIL_FG),
@@ -671,6 +829,10 @@ def build_dashboard(wb, rows, days, day, best, prev_day, prev):
         F(size=8, bold=True, color=MISS_FG)
     nxt = heat(ws, nxt + 3, "日本語の検索語 — 地図の枠での当院の位置", kw_ja, ja_cols, best, prev, field="local_rank")
     nxt = heat(ws, nxt, "英語の検索語 — 地図の枠での当院の位置", kw_en, en_cols, best, prev, field="local_rank")
+
+    if BING_WMT is not None:  # 2026-12-11（鍵本さん「Bing 公式を独立した欄に」）: 最後のページ
+        ws.row_breaks.append(Break(id=nxt - 1))
+        nxt = bing_section(ws, g, nxt, day)
 
     ws.print_area = f"A1:L{nxt}"
     ws.page_setup.orientation = "portrait"
@@ -703,7 +865,7 @@ def main(src, out, day=None):
         l["profiles"] = [p for p in l["profiles"] if p in act]
     kw_ja, kw_en = CFG["keywords"]["ja"], CFG["keywords"]["en"]
     global BING_WMT
-    BING_WMT = load_wmt(Path(src).with_name("bing_wmt.csv"), day)
+    BING_WMT = load_wmt_rows(Path(src).with_name("bing_wmt.csv"))
 
     wb = Workbook()
     build_dashboard(wb, rows, days, day, best, prev_day, prev)
