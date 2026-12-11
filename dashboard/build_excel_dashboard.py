@@ -88,6 +88,38 @@ def rank_of(r):
     return int(float(v)) if v else None
 
 
+WMT_DAYS = 28   # Bing Webmaster Tools の平均を取る日数（データは週ごとの更新で数日遅れるため長めに取る）
+BING_WMT = None  # main() が data/bing_wmt.csv から入れる {正規化した検索語: (平均掲載順位, 表示回数)}。ファイルが無ければ None
+
+
+def norm_q(q):
+    return " ".join(str(q or "").replace("　", " ").split()).lower()
+
+
+def load_wmt(path, day, days=WMT_DAYS):
+    """2026-12-11: data/bing_wmt.csv（Bing Webmaster Tools の検索語ごとの値）から、day までの直近 days 日の
+    平均掲載順位（表示回数で重み付け）と表示回数を検索語ごとに出す。ファイルが無ければ None"""
+    path = Path(path)
+    if not path.exists():
+        return None
+    start = (dt.date.fromisoformat(day) - dt.timedelta(days=days - 1)).isoformat()
+    acc = {}
+    with path.open(encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            if not (start <= r["date"] <= day):
+                continue
+            try:
+                imp, pos = float(r["impressions"] or 0), float(r["avg_impression_position"] or 0)
+            except ValueError:
+                continue
+            if imp <= 0 or pos <= 0:
+                continue
+            a = acc.setdefault(norm_q(r["query"]), [0.0, 0.0])
+            a[0] += pos * imp
+            a[1] += imp
+    return {q: (v[0] / v[1], int(v[1])) for q, v in acc.items()}
+
+
 def band_of(n):
     return 0 if n <= 3 else 1 if n <= 10 else 2
 
@@ -239,6 +271,11 @@ def heat(ws, top, title, keywords, cols, best, prev, field="rank"):
         for i, p in enumerate(profs):
             ws.cell(top + 2, c + i, PROFILE_LABEL[p])
         c += len(profs)
+    wmt = BING_WMT if field == "rank" else None
+    if wmt is not None:  # 2026-12-11: Bing は公式の平均掲載順位の列を足す
+        ws.cell(top + 1, c, "Bing 公式")
+        ws.cell(top + 2, c, f"平均（{WMT_DAYS} 日）")
+        c += 1
     last = c - 1
     style_header(ws, top + 1, 1, last)
     style_header(ws, top + 2, 1, last)
@@ -260,7 +297,20 @@ def heat(ws, top, title, keywords, cols, best, prev, field="rank"):
                 else:
                     paint_rank(x, best.get(key), prev.get(key))
                 c += 1
+        if wmt is not None:
+            x = ws.cell(r, c)
+            x.alignment, x.border = CENTER, BOX
+            v = wmt.get(norm_q(k["kw"]))
+            if v:
+                bg, fg = BANDS[min(band_of(max(1, round(v[0]))), 2)][1:] if v[0] <= 30.5 else (OUT_BG, OUT_FG)
+                x.value, x.fill, x.font = round(v[0], 1), fill(bg), F(size=9, bold=True, color=fg)
+            else:
+                x.value, x.font = "表示なし", F(size=8, color="A0A4AB")
         ws.row_dimensions[r].height = 17
+        r += 1
+    if wmt is not None:
+        ws.cell(r, 1, f"※ Bing 公式＝Bing Webmaster Tools の平均掲載順位（直近 {WMT_DAYS} 日・表示回数で重み付け・地点は分かれない）。"
+                      "表示なし＝期間中に当院が Bing に表示されなかった語").font = F(size=8, color="8A8F98")
         r += 1
     return r + 1
 
@@ -652,6 +702,8 @@ def main(src, out, day=None):
     for l in CFG["locales"]:
         l["profiles"] = [p for p in l["profiles"] if p in act]
     kw_ja, kw_en = CFG["keywords"]["ja"], CFG["keywords"]["en"]
+    global BING_WMT
+    BING_WMT = load_wmt(Path(src).with_name("bing_wmt.csv"), day)
 
     wb = Workbook()
     build_dashboard(wb, rows, days, day, best, prev_day, prev)

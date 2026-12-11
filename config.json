@@ -19,7 +19,7 @@
     "iphone":    {"label": "Safari（iPhone）",  "engine": "google",   "device": "mobile",  "os": "ios"},
     "yahoo-pc":  {"label": "Yahoo! JAPAN（PC）", "engine": "yahoo_jp", "device": "desktop", "os": "windows"}
   },
-  "_note_bing": "Bing（Edge）は 2026-12-11 の計測を最後にやめる（鍵本さんの決定「Bing公式ツールに移す」）。DataForSEO の Bing は結果なし（40102）や別の語の結果が続き、即時取得でも 0/8 で直らなかった（run #86）。当院の Bing の順位は Bing Webmaster Tools で見る。until を過ぎた日は計測せず、ダッシュボードからも外れる",
+  "_note_bing": "Bing（Edge）は 2026-12-11 の計測を最後にやめる（鍵本さんの決定「Bing公式ツールに移す」）。DataForSEO の Bing は結果なし（40102）や別の語の結果が続き、即時取得でも 0/8 で直らなかった（run #86）。当院の Bing の順位は Bing Webmaster Tools の API（GetQueryStats）から毎朝自動で取り込み（data/bing_wmt.csv・Secrets の BING_WMT_KEY・鍵本さんの決定「APIで作り直す」）、ダッシュボードの「Bing 公式」列に出す。until を過ぎた日は計測せず、ダッシュボードからも外れる",
   "_note_android": "Android（Chrome）は計測しない（2026-11-12 鍵本さんの決定。11/13 から始める予定だったが、開始前に取りやめ）",
   "locales": [
     {"id": "JP-ja", "label": "日本×日本語",     "location_code": 2392, "language_code": "ja", "keyword_set": "ja", "profiles": ["chrome-pc", "edge-pc", "iphone", "yahoo-pc"]},

@@ -27,7 +27,7 @@ from tracker.parse import parse_dataforseo, parse_yahoo_jp, serp_matches  # noqa
 from tracker.sheets import HEADER, FEATURE_HEADER  # noqa: E402
 
 ICT = dt.timezone(dt.timedelta(hours=7))  # 記録の日付はベトナム時間（2026-11-05 から）
-SECRET_ENVS = ("DFS_LOGIN", "DFS_PASSWORD", "APIFY_TOKEN", "SHEET_TOKEN", "SHEET_WEBAPP_URL")
+SECRET_ENVS = ("DFS_LOGIN", "DFS_PASSWORD", "APIFY_TOKEN", "SHEET_TOKEN", "SHEET_WEBAPP_URL", "BING_WMT_KEY")
 
 
 def env(name):
@@ -380,7 +380,76 @@ def run(cfg, args, log=print):
     errors = [r for r in rows if r["status"].startswith(("error", "timeout"))]
     own = [r for r in rows if r["rank"] not in ("", None)]
     log(f"  完了: 当院が {len(own)}/{len(rows)} 件で 30 位以内・エラー {len(errors)} 件")
+    if not args.dry_run and not getattr(args, "only_yahoo", False) and not getattr(args, "to_test", False):
+        fetch_bing_wmt(cfg, log)  # 2026-12-11: Bing は公式の平均掲載順位を毎朝取り込む（失敗しても本番の記録は残す）
     return rows, errors
+
+
+WMT_HEADER = ["date", "query", "impressions", "clicks", "avg_impression_position", "avg_click_position", "fetched_at"]
+
+
+def wmt_date(v):
+    """"/Date(1316156400000-0700)/" → その時差での日付 "2011-09-16"。読めなければ空文字"""
+    import re
+    m = re.match(r"/Date\((-?\d+)([+-]\d{4})?\)/", str(v or ""))
+    if not m:
+        return ""
+    t = dt.datetime.fromtimestamp(int(m.group(1)) / 1000, dt.timezone.utc)
+    if m.group(2):
+        sign = -1 if m.group(2)[0] == "-" else 1
+        t += sign * dt.timedelta(hours=int(m.group(2)[1:3]), minutes=int(m.group(2)[3:5]))
+    return t.strftime("%Y-%m-%d")
+
+
+def merge_wmt(items, path, fetched_at):
+    """QueryStats の list を data/bing_wmt.csv に足す。同じ日・同じ検索語は新しい値で置き換える。戻り値 (新規, 更新)"""
+    old = {}
+    if path.exists():
+        with path.open(encoding="utf-8", newline="") as f:
+            for r in csv.DictReader(f):
+                old[(r["date"], r["query"])] = r
+    new = upd = 0
+    for it in items:
+        d, q = wmt_date(it.get("Date")), " ".join(str(it.get("Query") or "").split())
+        if not d or not q:
+            continue
+        r = {"date": d, "query": q, "impressions": it.get("Impressions", ""), "clicks": it.get("Clicks", ""),
+             "avg_impression_position": it.get("AvgImpressionPosition", ""),
+             "avg_click_position": it.get("AvgClickPosition", ""), "fetched_at": fetched_at}
+        if (d, q) in old:
+            upd += 1
+        else:
+            new += 1
+        old[(d, q)] = r
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(str(path) + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, WMT_HEADER)
+        w.writeheader()
+        w.writerows(old[k] for k in sorted(old))
+    tmp.replace(path)
+    return new, upd
+
+
+def fetch_bing_wmt(cfg, log=print, path=None):
+    """2026-12-11（鍵本さんの決定「APIで作り直す」）: Bing Webmaster Tools の API から、当院が Bing に表示された検索語ごとの
+    平均掲載順位・表示回数・クリックを取り込み、data/bing_wmt.csv に足す。BING_WMT_KEY が無ければ何もしない。"""
+    key = env("BING_WMT_KEY")
+    if not key:
+        log("  Bing Webmaster Tools: BING_WMT_KEY が未登録なので取り込まない")
+        return None
+    from tracker.clients import bing_wmt_query_stats
+    site = (cfg.get("bing_wmt") or {}).get("site_url", "https://www.japangreen.vn/")
+    try:
+        items = bing_wmt_query_stats(key, site)
+    except Exception as e:
+        log(f"  Bing Webmaster Tools の取り込みに失敗: {redact(e)}")
+        return None
+    dates = sorted({wmt_date(i.get("Date")) for i in items} - {""})
+    new, upd = merge_wmt(items, path or ROOT / "data" / "bing_wmt.csv", utc_now())
+    log(f"  Bing Webmaster Tools: {len(items)} 行（{dates[0] if dates else '-'}〜{dates[-1] if dates else '-'}・"
+        f"日付 {len(dates)} 種）→ 新規 {new}・更新 {upd}")
+    return items
 
 
 def recover(cfg, args, log=print):
@@ -627,6 +696,8 @@ def main():
     ap.add_argument("--sheet-test", action="store_true")
     ap.add_argument("--diagnose-bing", action="store_true")
     ap.add_argument("--only-yahoo", action="store_true")
+    ap.add_argument("--bing-wmt", action="store_true",
+                    help="Bing Webmaster Tools の API から検索語ごとの平均掲載順位を取り込み data/bing_wmt.csv に足す（無料）")
     ap.add_argument("--diagnose-bing-live", action="store_true",
                     help="朝に取れなかった Bing の組を、即時取得と順番待ちの両方で取り直して比べる（記録はしない・約 $0.03）")
     ap.add_argument("--diagnose-poison", action="store_true",
@@ -656,6 +727,9 @@ def main():
     if args.diagnose_bing:
         diagnose_bing(json.loads((ROOT / "config.json").read_text(encoding="utf-8")))
         return
+    if args.bing_wmt:
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        sys.exit(0 if fetch_bing_wmt(cfg) is not None else 1)
     if args.diagnose_bing_live:
         diagnose_bing_live(json.loads((ROOT / "config.json").read_text(encoding="utf-8")), per_locale=args.limit or 2)
         return

@@ -102,3 +102,14 @@ def apify_yahoo_jp(token, actor, keywords, max_items, timeout=900):
     url = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items?timeout={timeout}"
     return _req(url, "POST", {"startUrls": start, "maxItems": max_items},
                 {"Authorization": "Bearer " + token}, timeout=timeout + 60)
+
+
+BING_WMT = "https://ssl.bing.com/webmaster/api.svc/json"
+
+
+def bing_wmt_query_stats(key, site_url):
+    """2026-12-11: Bing Webmaster Tools の GetQueryStats（当院が表示された上位の検索語ごとの表示回数・クリック・平均掲載順位）。
+    鍵は Secrets の BING_WMT_KEY（Bing Webmaster Tools の 設定 → API アクセス で鍵本さんが作る）。戻り値は QueryStats の list。"""
+    q = urllib.parse.urlencode({"siteUrl": site_url, "apikey": key})
+    j = _req(f"{BING_WMT}/GetQueryStats?{q}", "GET", None, None)
+    return j.get("d") or []
