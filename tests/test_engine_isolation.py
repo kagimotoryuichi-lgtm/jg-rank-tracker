@@ -18,6 +18,15 @@ CFG = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
 CFG["poll"] = {"interval_sec": 0, "timeout_min": 1}
 
 
+def with_bing(cfg):
+    """2026-12-12: Bing（edge-pc）は 2026-12-11 で計測をやめた（until）。Bing の処理そのもの（402・40102・不一致の送り直し）を
+    確かめるテストでは、until を外した設定で動かす（テストの結果が今日の日付で変わらないように）。"""
+    cfg = json.loads(json.dumps(cfg))
+    for prof in cfg["profiles"].values():
+        prof.pop("until", None)
+    return cfg
+
+
 class FakeDFS:
     """Google は登録でき、Bing は 402 で断る。"""
     ready = []
@@ -61,7 +70,7 @@ class EngineIsolationTest(unittest.TestCase):
 
     def test_bing_402_keeps_google(self):
         with mock.patch.object(clients, "DataForSEO", FakeDFS):
-            rows, errors = run.run(CFG, args(self.out), log=lambda *_: None)
+            rows, errors = run.run(with_bing(CFG), args(self.out), log=lambda *_: None)
         google = [r for r in rows if r["engine"] == "google"]
         bing = [r for r in rows if r["engine"] == "bing"]
         self.assertEqual(len(google), 104)  # PC・iPhone（2026-11-12 Android は取りやめ）

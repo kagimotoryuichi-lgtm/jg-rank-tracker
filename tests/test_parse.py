@@ -12,6 +12,15 @@ FX = ROOT / "tests" / "fixtures"
 BRANDS = ["japan green vietnam", "ジャパン・グリーン・ベトナム"]
 
 
+
+def with_bing(cfg):
+    """2026-12-12: Bing（edge-pc）は 2026-12-11 で計測をやめた（until）。Bing の処理そのもの（402・40102・不一致の送り直し）を
+    確かめるテストでは、until を外した設定で動かす（テストの結果が今日の日付で変わらないように）。"""
+    cfg = json.loads(json.dumps(cfg))
+    for prof in cfg["profiles"].values():
+        prof.pop("until", None)
+    return cfg
+
 class ParseTest(unittest.TestCase):
     def test_is_own(self):
         self.assertTrue(is_own("https://www.japangreen.vn/x/", "japangreen.vn"))
@@ -53,13 +62,17 @@ class JobsTest(unittest.TestCase):
         by = {}
         for j in jobs:
             by[j["engine"]] = by.get(j["engine"], 0) + 1
-        self.assertEqual(by, {"google": 104, "bing": 52, "yahoo_jp": 17})  # google = PC 52 + iPhone 52（2026-11-12 Android は取りやめ）
+        self.assertEqual(by, {"google": 104, "yahoo_jp": 17})  # google = PC 52 + iPhone 52（2026-11-12 Android は取りやめ・2026-12-12 から Bing なし）
         self.assertEqual(len({run.tag_of(j) for j in jobs}), len(jobs))  # tag が一意
-        self.assertEqual(len(run.build_jobs(cfg, limit=2, yahoo=False)), 4 * 2 * 3)  # 4 地点 × 2 語 × 3 プロファイル
+        self.assertEqual(len(run.build_jobs(cfg, limit=2, yahoo=False)), 4 * 2 * 2)  # 4 地点 × 2 語 × 2 プロファイル（Chrome・iPhone）
         prof = {}
         for j in jobs:
             prof[j["profile"]] = prof.get(j["profile"], 0) + 1
-        self.assertEqual(prof, {"chrome-pc": 52, "edge-pc": 52, "iphone": 52, "yahoo-pc": 17})
+        self.assertEqual(prof, {"chrome-pc": 52, "iphone": 52, "yahoo-pc": 17})
+        # 2026-12-11（Bing の最後の日）までは edge-pc も測る
+        last = run.build_jobs(cfg, day="2026-12-11")
+        self.assertEqual(sum(1 for j in last if j["profile"] == "edge-pc"), 52)
+        self.assertEqual(len(last), 173)
         self.assertFalse(any(j["os"] == "android" for j in jobs))  # 2026-11-12: Android は計測しない
         iphone = [j for j in jobs if j["profile"] == "iphone"][0]
         self.assertEqual((iphone["engine"], iphone["device"], iphone["os"]), ("google", "mobile", "ios"))
@@ -78,9 +91,9 @@ class SheetTestModeTest(unittest.TestCase):
             rows, errors = run.run(cfg, args, log=lambda *_: None)
         ap.assert_called_once()
         self.assertEqual(ap.call_args.kwargs["worksheet"], "ranks_test")
-        self.assertEqual(len(rows), 3 * 4 + 1)  # chrome-pc・edge-pc・iphone × 4 地点 + Yahoo! JAPAN 1
+        self.assertEqual(len(rows), 2 * 4 + 1)  # chrome-pc・iphone × 4 地点 + Yahoo! JAPAN 1（2026-12-12 から Bing なし）
         self.assertEqual(set(rows[0]), set(run.HEADER))  # 新しい列も全部ある
-        self.assertEqual({r["browser_profile"] for r in rows}, {"chrome-pc", "edge-pc", "iphone", "yahoo-pc"})
+        self.assertEqual({r["browser_profile"] for r in rows}, {"chrome-pc", "iphone", "yahoo-pc"})
         self.assertEqual(errors, [])
         self.assertTrue(all(r["status"] == "dry-run" for r in rows))
 
@@ -123,7 +136,7 @@ class RetryNoResultsTest(unittest.TestCase):
         import argparse
         import os
         from unittest import mock
-        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        cfg = with_bing(json.loads((ROOT / "config.json").read_text(encoding="utf-8")))
         ok = json.loads((FX / "dataforseo_task.json").read_text(encoding="utf-8"))
         posted = []
 
@@ -350,7 +363,7 @@ class SerpCheckTest(unittest.TestCase):
                         res[tid] = ok
                 return res
 
-        cfg = dict(self.cfg)
+        cfg = with_bing(self.cfg)
         cfg["poll"] = {"interval_sec": 0, "timeout_min": 1}
         args = argparse.Namespace(dry_run=False, limit=1, no_yahoo=True, sheet_test=False)
         with tempfile.TemporaryDirectory() as tmp, mock.patch("tracker.clients.DataForSEO", FakeDFS), \
@@ -413,7 +426,7 @@ class PoisonDiagnoseTest(unittest.TestCase):
         self.assertEqual(run.from_web_count({}), 0)
 
     def test_resolve_poisoned_only_on_google(self):
-        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        cfg = with_bing(json.loads((ROOT / "config.json").read_text(encoding="utf-8")))
         jobs = run.build_jobs(cfg, None, yahoo=False)
         g = [run.dfs_task(j, cfg) for j in jobs if j["engine"] == "google"]
         b = [run.dfs_task(j, cfg) for j in jobs if j["engine"] == "bing"]
